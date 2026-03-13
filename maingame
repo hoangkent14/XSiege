@@ -1,0 +1,619 @@
+
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Tower Defense Offline (Mini)</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b1020;color:#e5e7eb;font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial;}
+  #wrap{display:flex;flex-direction:column;align-items:center;gap:10px;padding:14px;}
+  #top{width:min(980px,96vw);display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between}
+  #hud{display:flex;gap:14px;flex-wrap:wrap;font-weight:600}
+  #hud span{padding:6px 10px;background:#111a33;border:1px solid #243058;border-radius:10px}
+  #panel{width:min(980px,96vw);display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+  button{background:#2563eb;border:0;color:#fff;padding:10px 12px;border-radius:10px;font-weight:700;cursor:pointer}
+  button.secondary{background:#334155}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  .chip{padding:8px 10px;background:#111a33;border:1px solid #243058;border-radius:10px}
+  canvas{width:min(980px,96vw);height:auto;border-radius:14px;border:1px solid #243058;background:#0f1730}
+  #help{width:min(980px,96vw);color:#cbd5e1;font-size:14px;line-height:1.45}
+  a{color:#93c5fd}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="top">
+    <div id="hud">
+      <span id="money">Tiền: 0</span>
+      <span id="lives">Máu: 0</span>
+      <span id="wave">Wave: 0</span>
+      <span id="score">Score: 0</span>
+    </div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap">
+      <button id="btnWave">Bắt đầu wave</button>
+      <button id="btnPause" class="secondary">Tạm dừng</button>
+      <button id="btnReset" class="secondary">Chơi lại</button>
+    </div>
+  </div>
+
+  <div id="panel">
+    <div class="chip"><b>Chọn tháp:</b>
+      <button id="selGun" title="Bắn nhanh">Gun (25)</button>
+      <button id="selCannon" class="secondary" title="Nổ lan">Cannon (40)</button>
+      <button id="selSlow" class="secondary" title="Làm chậm">Slow (35)</button>
+    </div>
+    <div class="chip">Click lên bản đồ để đặt tháp. Không đặt lên đường.</div>
+    <div class="chip">Nâng cấp: click tháp + nhấn <b>U</b>. Bán: <b>S</b>.</div>
+  </div>
+
+  <canvas id="c" width="980" height="520"></canvas>
+
+  <div id="help">
+    <b>Mini Tower Defense chạy offline</b> (1 file HTML).<br>
+    Điều khiển: <b>Click</b> đặt tháp, <b>Space</b> bắt đầu wave, <b>P</b> tạm dừng, <b>U</b> nâng cấp tháp đang chọn, <b>S</b> bán tháp đang chọn.<br>
+    Mẹo: đặt Gun gần khúc cua để bắn được lâu; Cannon để dọn wave đông; Slow đặt trước cụm tháp.<br>
+  </div>
+</div>
+
+<script>
+(() => {
+  // ====== Utilities ======
+  const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+  const dist2=(ax,ay,bx,by)=>{const dx=ax-bx,dy=ay-by;return dx*dx+dy*dy};
+  const lerp=(a,b,t)=>a+(b-a)*t;
+
+  // ====== Canvas ======
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+
+  // ====== Game constants ======
+  const PATH_W = 52;
+  const GRID = 26;
+  const TICK = 1/60;
+
+  // Map: a polyline path
+  const path = [
+    {x: -40, y: 260},
+    {x: 170, y: 260},
+    {x: 170, y: 120},
+    {x: 430, y: 120},
+    {x: 430, y: 400},
+    {x: 740, y: 400},
+    {x: 740, y: 220},
+    {x: 1040, y: 220},
+  ];
+
+  // Precompute segment lengths
+  const seg = [];
+  let pathLen = 0;
+  for(let i=0;i<path.length-1;i++){
+    const a=path[i], b=path[i+1];
+    const L=Math.hypot(b.x-a.x,b.y-a.y);
+    seg.push({a,b,L});
+    pathLen += L;
+  }
+
+  function pointOnPath(t){ // t in [0,1]
+    let d = t*pathLen;
+    for(const s of seg){
+      if(d<=s.L){
+        const u = s.L===0?0:(d/s.L);
+        return {x: lerp(s.a.x,s.b.x,u), y: lerp(s.a.y,s.b.y,u)};
+      }
+      d -= s.L;
+    }
+    return {x: path[path.length-1].x, y: path[path.length-1].y};
+  }
+
+  function distToPath(px,py){
+    // distance from point to polyline (approx)
+    let best = 1e9;
+    for(const s of seg){
+      const ax=s.a.x, ay=s.a.y, bx=s.b.x, by=s.b.y;
+      const vx=bx-ax, vy=by-ay;
+      const wx=px-ax, wy=py-ay;
+      const c1 = vx*wx + vy*wy;
+      const c2 = vx*vx + vy*vy;
+      let u = c2===0?0:(c1/c2);
+      u = clamp(u,0,1);
+      const cx = ax + u*vx;
+      const cy = ay + u*vy;
+      best = Math.min(best, Math.hypot(px-cx, py-cy));
+    }
+    return best;
+  }
+
+  // ====== State ======
+  let money = 120;
+  let lives = 15;
+  let score = 0;
+  let wave = 0;
+  let paused = false;
+  let gameOver = false;
+
+  const enemies = [];
+  const towers = [];
+  const bullets = [];
+  const effects = [];
+
+  let buildType = 'gun';
+  let selectedTowerId = null;
+
+  // Wave control
+  let spawning = false;
+  let spawnLeft = 0;
+  let spawnCd = 0;
+
+  // ====== Tower defs ======
+  const TDEF = {
+    gun:   {name:'Gun',   cost:25, range:150, fireRate:0.28, dmg:1,   bulletSpd:420, splash:0,   slow:0,  color:'#60a5fa'},
+    cannon:{name:'Cannon',cost:40, range:170, fireRate:0.70, dmg:2,   bulletSpd:340, splash:55,  slow:0,  color:'#f97316'},
+    slow:  {name:'Slow',  cost:35, range:140, fireRate:0.55, dmg:0.5, bulletSpd:360, splash:0,   slow:0.35, color:'#22c55e'},
+  };
+
+  function towerUpgradeCost(t){
+    return Math.floor(18 + t.level*14);
+  }
+
+  // ====== UI ======
+  const $ = (id)=>document.getElementById(id);
+  const moneyEl=$('money'), livesEl=$('lives'), waveEl=$('wave'), scoreEl=$('score');
+  const btnWave=$('btnWave'), btnPause=$('btnPause'), btnReset=$('btnReset');
+  const selGun=$('selGun'), selCannon=$('selCannon'), selSlow=$('selSlow');
+
+  function refreshUI(){
+    moneyEl.textContent = `Tiền: ${money}`;
+    livesEl.textContent = `Máu: ${lives}`;
+    waveEl.textContent  = `Wave: ${wave}`;
+    scoreEl.textContent = `Score: ${score}`;
+    btnWave.disabled = spawning || gameOver;
+    btnPause.disabled = gameOver;
+    selGun.className = buildType==='gun' ? '' : 'secondary';
+    selCannon.className = buildType==='cannon' ? '' : 'secondary';
+    selSlow.className = buildType==='slow' ? '' : 'secondary';
+  }
+
+  // ====== Input ======
+  function canvasPos(evt){
+    const r=canvas.getBoundingClientRect();
+    const x=(evt.clientX-r.left)*(canvas.width/r.width);
+    const y=(evt.clientY-r.top )*(canvas.height/r.height);
+    return {x,y};
+  }
+
+  canvas.addEventListener('mousedown', (e)=>{
+    if(gameOver) return;
+    const p=canvasPos(e);
+    // select tower if clicked near
+    let pick=null;
+    for(const t of towers){
+      if(dist2(p.x,p.y,t.x,t.y) <= 18*18){ pick=t; break; }
+    }
+    if(pick){
+      selectedTowerId = pick.id;
+      return;
+    }
+
+    // build tower
+    const def=TDEF[buildType];
+    if(money < def.cost) return;
+    if(distToPath(p.x,p.y) < PATH_W/2 + 6) return; // no building on path
+
+    // snap to grid for nicer layout
+    const gx = Math.round(p.x/GRID)*GRID;
+    const gy = Math.round(p.y/GRID)*GRID;
+
+    // prevent overlapping towers
+    for(const t of towers){
+      if(dist2(gx,gy,t.x,t.y) < (GRID*0.9)**2) return;
+    }
+
+    money -= def.cost;
+    towers.push({
+      id: crypto.randomUUID(),
+      type: buildType,
+      x: gx, y: gy,
+      level: 1,
+      cd: 0,
+    });
+    selectedTowerId = towers[towers.length-1].id;
+    refreshUI();
+  });
+
+  document.addEventListener('keydown', (e)=>{
+    if(e.code==='Space'){ e.preventDefault(); startWave(); }
+    if(e.key.toLowerCase()==='p'){ togglePause(); }
+    if(e.key.toLowerCase()==='u'){ upgradeSelected(); }
+    if(e.key.toLowerCase()==='s'){ sellSelected(); }
+  });
+
+  selGun.onclick=()=>{buildType='gun'; refreshUI();};
+  selCannon.onclick=()=>{buildType='cannon'; refreshUI();};
+  selSlow.onclick=()=>{buildType='slow'; refreshUI();};
+
+  btnWave.onclick=()=>startWave();
+  btnPause.onclick=()=>togglePause();
+  btnReset.onclick=()=>resetGame();
+
+  function togglePause(){
+    if(gameOver) return;
+    paused = !paused;
+    btnPause.textContent = paused ? 'Tiếp tục' : 'Tạm dừng';
+  }
+
+  function startWave(){
+    if(spawning || gameOver) return;
+    wave += 1;
+    spawning = true;
+    spawnLeft = 8 + wave*2;
+    spawnCd = 0;
+    refreshUI();
+  }
+
+  function getSelectedTower(){
+    if(!selectedTowerId) return null;
+    return towers.find(t=>t.id===selectedTowerId) || null;
+  }
+
+  function upgradeSelected(){
+    const t=getSelectedTower();
+    if(!t || gameOver) return;
+    const cost=towerUpgradeCost(t);
+    if(money < cost) return;
+    money -= cost;
+    t.level += 1;
+    // small visual effect
+    effects.push({x:t.x,y:t.y,r:10,life:0.25,color:'#a78bfa'});
+    refreshUI();
+  }
+
+  function sellSelected(){
+    const t=getSelectedTower();
+    if(!t || gameOver) return;
+    const def=TDEF[t.type];
+    const refund = Math.floor(def.cost*0.6 + (t.level-1)*8);
+    money += refund;
+    const idx=towers.indexOf(t);
+    if(idx>=0) towers.splice(idx,1);
+    selectedTowerId=null;
+    refreshUI();
+  }
+
+  function resetGame(){
+    money=120; lives=15; score=0; wave=0; paused=false; gameOver=false;
+    enemies.length=0; towers.length=0; bullets.length=0; effects.length=0;
+    spawning=false; spawnLeft=0; spawnCd=0;
+    selectedTowerId=null; buildType='gun';
+    btnPause.textContent='Tạm dừng';
+    refreshUI();
+  }
+
+  // ====== Entities ======
+  function spawnEnemy(){
+    const hp = 6 + Math.floor(wave*1.6);
+    const spd = 48 + wave*3;
+    enemies.push({
+      t: 0, // progress 0..1
+      hp, maxHp:hp,
+      spd,
+      slowMul: 1,
+      slowTime: 0,
+      r: 12,
+      bounty: 4 + Math.floor(wave/2),
+    });
+  }
+
+  function fireBullet(fromX,fromY,target,def,level){
+    const dmg = def.dmg * (1 + 0.18*(level-1));
+    const range = def.range * (1 + 0.06*(level-1));
+    bullets.push({
+      x: fromX, y: fromY,
+      vx: 0, vy: 0,
+      spd: def.bulletSpd,
+      dmg,
+      splash: def.splash,
+      slow: def.slow,
+      life: 1.4,
+      target, // store reference
+      color: def.typeColor || '#fbbf24'
+    });
+  }
+
+  function pickTarget(t, range){
+    // target enemy with highest progress within range
+    let best=null; let bestProg=-1;
+    for(const e of enemies){
+      const p = pointOnPath(e.t);
+      if(dist2(t.x,t.y,p.x,p.y) <= range*range){
+        if(e.t > bestProg){ bestProg=e.t; best=e; }
+      }
+    }
+    return best;
+  }
+
+  // ====== Update loop ======
+  let acc=0;
+  let last=performance.now();
+  function frame(now){
+    const dt = Math.min(0.033, (now-last)/1000);
+    last=now;
+    if(!paused && !gameOver){
+      acc += dt;
+      while(acc>=TICK){
+        step(TICK);
+        acc -= TICK;
+      }
+    }
+    draw();
+    requestAnimationFrame(frame);
+  }
+
+  function step(dt){
+    // spawn control
+    if(spawning){
+      spawnCd -= dt;
+      if(spawnCd<=0 && spawnLeft>0){
+        spawnEnemy();
+        spawnLeft--;
+        spawnCd = Math.max(0.35, 0.95 - wave*0.03);
+      }
+      if(spawnLeft<=0) spawning=false;
+    }
+
+    // enemies move
+    for(let i=enemies.length-1;i>=0;i--){
+      const e=enemies[i];
+      if(e.slowTime>0){
+        e.slowTime -= dt;
+        if(e.slowTime<=0){ e.slowMul=1; }
+      }
+      const v = (e.spd * e.slowMul);
+      e.t += (v*dt)/pathLen;
+      if(e.t >= 1){
+        enemies.splice(i,1);
+        lives -= 1;
+        if(lives<=0){
+          lives=0; gameOver=true;
+        }
+        refreshUI();
+      }
+    }
+
+    // towers fire
+    for(const t of towers){
+      const def=TDEF[t.type];
+      const level=t.level;
+      const range = def.range * (1 + 0.06*(level-1));
+      const rate = def.fireRate * (1 - 0.04*(level-1));
+      t.cd -= dt;
+      if(t.cd<=0){
+        const target=pickTarget(t, range);
+        if(target){
+          t.cd = Math.max(0.12, rate);
+          // Create bullet with initial velocity toward target's current pos
+          const p=pointOnPath(target.t);
+          const dx=p.x-t.x, dy=p.y-t.y;
+          const len=Math.hypot(dx,dy)||1;
+          bullets.push({
+            x:t.x, y:t.y,
+            vx:(dx/len)*def.bulletSpd,
+            vy:(dy/len)*def.bulletSpd,
+            dmg: def.dmg * (1 + 0.18*(level-1)),
+            splash:def.splash,
+            slow:def.slow,
+            life:1.2,
+            color:def.color,
+          });
+          effects.push({x:t.x,y:t.y,r:6,life:0.10,color:def.color});
+        } else {
+          t.cd = 0; // no target
+        }
+      }
+    }
+
+    // bullets update + hit test
+    for(let i=bullets.length-1;i>=0;i--){
+      const b=bullets[i];
+      b.x += b.vx*dt;
+      b.y += b.vy*dt;
+      b.life -= dt;
+      if(b.life<=0){ bullets.splice(i,1); continue; }
+
+      // collide with nearest enemy
+      let hit=null; let hitDist=16*16;
+      for(const e of enemies){
+        const p=pointOnPath(e.t);
+        const d2=dist2(b.x,b.y,p.x,p.y);
+        if(d2 < hitDist){ hit=e; hitDist=d2; }
+      }
+      if(hit){
+        // apply dmg
+        if(b.splash>0){
+          const center=pointOnPath(hit.t);
+          const r2=b.splash*b.splash;
+          for(const e of enemies){
+            const p=pointOnPath(e.t);
+            if(dist2(center.x,center.y,p.x,p.y)<=r2){
+              e.hp -= b.dmg;
+              if(b.slow>0){ e.slowMul = Math.min(e.slowMul, 1-b.slow); e.slowTime = Math.max(e.slowTime, 1.1); }
+            }
+          }
+          effects.push({x:center.x,y:center.y,r:8,life:0.22,color:'#fde68a'});
+        } else {
+          hit.hp -= b.dmg;
+          if(b.slow>0){ hit.slowMul = Math.min(hit.slowMul, 1-b.slow); hit.slowTime = Math.max(hit.slowTime, 1.0); }
+        }
+        bullets.splice(i,1);
+      }
+    }
+
+    // enemy deaths
+    for(let i=enemies.length-1;i>=0;i--){
+      const e=enemies[i];
+      if(e.hp<=0){
+        const p=pointOnPath(e.t);
+        effects.push({x:p.x,y:p.y,r:10,life:0.25,color:'#fb7185'});
+        enemies.splice(i,1);
+        money += e.bounty;
+        score += 10;
+        refreshUI();
+      }
+    }
+
+    // effects
+    for(let i=effects.length-1;i>=0;i--){
+      effects[i].life -= dt;
+      effects[i].r += 80*dt;
+      if(effects[i].life<=0) effects.splice(i,1);
+    }
+
+    // wave complete bonus
+    if(!spawning && enemies.length===0 && wave>0 && !gameOver){
+      // give small bonus and auto allow start next wave
+      // (but not repeatedly)
+    }
+  }
+
+  // ====== Draw ======
+  function draw(){
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+
+    // background grid subtle
+    ctx.save();
+    ctx.globalAlpha = 0.18;
+    ctx.strokeStyle = '#1f2a4a';
+    for(let x=0;x<=canvas.width;x+=GRID){
+      ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,canvas.height); ctx.stroke();
+    }
+    for(let y=0;y<=canvas.height;y+=GRID){
+      ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(canvas.width,y); ctx.stroke();
+    }
+    ctx.restore();
+
+    // path
+    ctx.save();
+    ctx.lineWidth = PATH_W;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = '#243b63';
+    ctx.beginPath();
+    ctx.moveTo(path[0].x,path[0].y);
+    for(let i=1;i<path.length;i++) ctx.lineTo(path[i].x,path[i].y);
+    ctx.stroke();
+
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#35538a';
+    ctx.beginPath();
+    ctx.moveTo(path[0].x,path[0].y);
+    for(let i=1;i<path.length;i++) ctx.lineTo(path[i].x,path[i].y);
+    ctx.stroke();
+    ctx.restore();
+
+    // endpoint marker
+    const end=path[path.length-1];
+    ctx.fillStyle='#ef4444';
+    ctx.fillRect(canvas.width-14,end.y-30,10,60);
+
+    // towers
+    for(const t of towers){
+      const def=TDEF[t.type];
+      // base
+      ctx.fillStyle = '#0b1228';
+      ctx.beginPath(); ctx.arc(t.x,t.y,16,0,Math.PI*2); ctx.fill();
+      ctx.strokeStyle = def.color; ctx.lineWidth=3;
+      ctx.beginPath(); ctx.arc(t.x,t.y,14,0,Math.PI*2); ctx.stroke();
+
+      // barrel
+      ctx.strokeStyle = def.color;
+      ctx.lineWidth = 5;
+      ctx.beginPath(); ctx.moveTo(t.x,t.y); ctx.lineTo(t.x+16,t.y); ctx.stroke();
+
+      // level
+      ctx.fillStyle='#e5e7eb';
+      ctx.font='12px system-ui';
+      ctx.fillText('Lv'+t.level, t.x-14, t.y+32);
+
+      // selection ring
+      if(t.id===selectedTowerId){
+        ctx.save();
+        ctx.strokeStyle='#a78bfa';
+        ctx.setLineDash([6,6]);
+        const range=TDEF[t.type].range*(1+0.06*(t.level-1));
+        ctx.beginPath(); ctx.arc(t.x,t.y,range,0,Math.PI*2); ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // enemies
+    for(const e of enemies){
+      const p=pointOnPath(e.t);
+      // body
+      ctx.fillStyle = '#ff6b6b';
+      ctx.beginPath(); ctx.arc(p.x,p.y,e.r,0,Math.PI*2); ctx.fill();
+      // slow tint
+      if(e.slowMul<1){
+        ctx.fillStyle='rgba(34,197,94,0.25)';
+        ctx.beginPath(); ctx.arc(p.x,p.y,e.r+3,0,Math.PI*2); ctx.fill();
+      }
+      // hp bar
+      const w=28, h=5;
+      ctx.fillStyle='#111827';
+      ctx.fillRect(p.x-w/2,p.y-22,w,h);
+      ctx.fillStyle='#22c55e';
+      ctx.fillRect(p.x-w/2,p.y-22,w*(e.hp/e.maxHp),h);
+    }
+
+    // bullets
+    for(const b of bullets){
+      ctx.fillStyle = b.color;
+      ctx.beginPath(); ctx.arc(b.x,b.y,4,0,Math.PI*2); ctx.fill();
+    }
+
+    // effects
+    for(const fx of effects){
+      ctx.save();
+      ctx.globalAlpha = clamp(fx.life*4,0,1);
+      ctx.strokeStyle = fx.color;
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(fx.x,fx.y,fx.r,0,Math.PI*2); ctx.stroke();
+      ctx.restore();
+    }
+
+    if(paused && !gameOver){
+      banner('TẠM DỪNG');
+    }
+    if(gameOver){
+      banner('GAME OVER — nhấn Chơi lại');
+    }
+
+    // Build ghost
+    if(!gameOver){
+      // show selected tower cost
+      ctx.save();
+      ctx.globalAlpha=0.9;
+      ctx.fillStyle='#e5e7eb';
+      ctx.font='14px system-ui';
+      const def=TDEF[buildType];
+      ctx.fillText(`Đang chọn: ${def.name} | Giá: ${def.cost} | Tiền: ${money}`, 16, canvas.height-14);
+      ctx.restore();
+    }
+  }
+
+  function banner(text){
+    ctx.save();
+    ctx.fillStyle='rgba(0,0,0,0.55)';
+    ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.fillStyle='#fff';
+    ctx.font='800 34px system-ui';
+    ctx.textAlign='center';
+    ctx.fillText(text, canvas.width/2, canvas.height/2);
+    ctx.restore();
+  }
+
+  refreshUI();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
